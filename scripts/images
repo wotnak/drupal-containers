@@ -19,10 +19,11 @@ while (($#)); do
     shift
 done
 case "$project" in
-    drupal) inputs=build/drupal-inputs; source_dir=build/drupal-source ;;
-    farmos) inputs=.build-inputs; source_dir=build/nix-source ;;
+    drupal) inputs=build/drupal-inputs ;;
+    farmos) inputs=.build-inputs ;;
     *) fail "Unknown image project: $project" ;;
 esac
+source_dir=build/$project-source
 flake="path:$PWD/$source_dir"
 if [[ -z $system ]]; then
     case $(uname -m) in
@@ -44,19 +45,7 @@ case $operation in
     build|load|push) ;;
     *) fail "Unknown operation: $operation" ;;
 esac
-if $prepared; then
-    [[ ! -e .prepare-build.lock && ! -e $inputs/.preparing && -s $inputs/flake.lock ]] ||
-        fail "Missing or incomplete inputs. Prepare the images again."
-    if [[ $project == farmos ]] && {
-        [[ ! -s $inputs/composer/composer.json || ! -s $inputs/composer/composer.lock ]] ||
-            ! jq -e '.resolved.version and (.prodHash | length > 0)' "$inputs/build.json" >/dev/null
-    }; then
-        fail "Incomplete farmOS inputs. Run just prepare-inputs again."
-    fi
-    snapshot "$inputs" "$source_dir"
-else
-    prepare
-fi
+prepare
 
 images=$("${nix_cmd[@]}" eval --json --no-update-lock-file "$flake#lib.images.$system.$project")
 if [[ -n $variant ]]; then

@@ -5,17 +5,11 @@ cd "$(dirname "$0")/.."
 source scripts/prepare-build
 
 rows=$(image_rows <<< "$IMAGES")
-flake="path:$PWD/build/nix-source"
 digests="$RUNNER_TEMP/digests"
 case "$1" in
-    build)
-        snapshot .build-inputs build/nix-source
-        while read -r output _; do
-            nix build --no-update-lock-file --no-link "$flake#$output"
-        done <<< "$rows"
-        ;;
     push)
         [[ $2 == --arch && ( $3 == amd64 || $3 == arm64 ) ]] || fail "Expected --arch amd64 or arm64"
+        flake="path:$PWD/$SOURCE_DIR"
         mkdir -p "$digests"
         while read -r output image; do
             nix run --no-update-lock-file "$flake#$output.copyTo" -- --format oci \

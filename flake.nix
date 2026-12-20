@@ -23,6 +23,8 @@
       inputsDir = ./. + "/.build-inputs";
       buildFile = inputsDir + "/build.json";
       hasRelease = builtins.pathExists buildFile;
+      preparation = inputsDir + "/.preparing";
+      preparing = builtins.pathExists preparation;
 
       # The OCI Go type used by both nix2container and its Skopeo transport
       # drops Docker's Healthcheck field when reading image configuration.
@@ -74,8 +76,13 @@
           };
         in {
           inherit (app) farmosProduction;
+          # A fresh name forces Composer to check for updates even on a warm builder.
+          resolver = app.farmosProduction.resolveDependencies.overrideAttrs (old: {
+            pname = "${old.pname}-prepare-${builtins.readFile preparation}";
+            outputHash = metadata.resolverHash or nixpkgs.lib.fakeHash;
+          });
           images = nixpkgs.lib.mapAttrs (_: image:
-            if builtins.pathExists (inputsDir + "/.preparing") then
+            if preparing then
               throw "Build input preparation is still running. Wait for just prepare-inputs to finish."
             else image
           ) images;
@@ -106,6 +113,8 @@
         } // nixpkgs.lib.optionalAttrs (builtins.elem system linux) (
           drupal // farmos // nixpkgs.lib.optionalAttrs hasRelease {
             farmos-app = (release system).farmosProduction;
+          } // nixpkgs.lib.optionalAttrs preparing {
+            farmos-resolver = (release system).resolver;
           }
         )
       );

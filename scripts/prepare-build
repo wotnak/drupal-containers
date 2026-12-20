@@ -29,30 +29,11 @@ copy_source() {
     fi
 }
 
-snapshot() (
-    local input=$1 dest=$2 temp
-    [[ ! -L build && ! -L $dest && ! -L $input ]] || fail "Build directories cannot be symbolic links"
-    mkdir -p build
-    temp=$(mktemp -d build/.source.XXXXXX)
-    trap 'rm -rf "$temp"' EXIT
-    # Copy only the flake, image definitions and the files consumed by the release.
-    shopt -s dotglob nullglob
-    for name in flake.nix default.nix images; do
-        copy_source "$name" "$temp/$name"
-    done
-    mkdir "$temp/.build-inputs"
-    for name in build.json composer .preparing; do
-        if [[ -e $input/$name ]]; then copy_source "$input/$name" "$temp/.build-inputs/$name"; fi
-    done
-    if [[ -f $input/flake.lock ]]; then copy_source "$input/flake.lock" "$temp/flake.lock"; fi
-    rm -rf "$dest"
-    mv "$temp" "$dest"
-)
-
 # A fixed-output build reports its actual hash on the first attempt.
 fixed_output() {
-    local log=$stage/nix.log
-    if result=$("${nix_cmd[@]}" build --system "$system" --no-link --print-out-paths "$@" 2>"$log"); then
+    local log=.prepare-build.lock/nix.log
+    if result=$("${nix_cmd[@]}" build --system "$system" --no-link --print-out-paths \
+        --no-update-lock-file "$flake#$1" 2>"$log"); then
         [[ $result == /* && $result != *$'\n'* && -d $result ]] || fail "Expected one Nix output directory"
         return 0
     fi
@@ -62,60 +43,71 @@ fixed_output() {
 }
 
 resolve_farmos() {
-    local result hash expression
-    export PREPARE_SOURCE="path:$PWD/$source_dir" PREPARE_NONCE="${stage##*.}" PREPARE_HASH=""
-    expression='let
-      flake = builtins.getFlake (builtins.getEnv "PREPARE_SOURCE");
-      hash = builtins.getEnv "PREPARE_HASH";
-    in flake.packages.${builtins.currentSystem}.farmos-app.resolveDependencies.overrideAttrs (old: {
-      pname = old.pname + "-prepare-" + builtins.getEnv "PREPARE_NONCE";
-    } // (if hash == "" then {} else { outputHash = hash; }))'
-    if ! fixed_output --impure --expr "$expression"; then
-        PREPARE_HASH=$hash
-        fixed_output --impure --expr "$expression" || fail "Composer dependencies changed during preparation"
+    local result hash
+    printf '%s' "${temp##*.}" > "$stage/.preparing"
+    echo '{"resolved":{},"prodHash":""}' > "$stage/build.json"
+    if ! fixed_output farmos-resolver; then
+        jq --arg hash "$hash" '.resolverHash = $hash' "$stage/build.json" > "$stage/retry.json"
+        mv "$stage/retry.json" "$stage/build.json"
+        fixed_output farmos-resolver || fail "Composer dependencies changed during preparation"
     fi
     mkdir "$stage/composer"
     cp "$result/composer.json" "$result/composer.lock" "$stage/composer/"
     jq -e 'type == "object"' "$stage/composer/composer.json" >/dev/null
-    jq -e --slurpfile lock "$stage/composer/composer.lock" '
-      [$lock[0] | (.packages + (."packages-dev" // []))[] | select(.name == "farmos/farmos")] as $matches |
+    jq -e '
+      [(.packages + (."packages-dev" // []))[] | select(.name == "farmos/farmos")] as $matches |
       if ($matches|length) != 1 or ($matches[0].version | type != "string" or length == 0)
       then error("Expected one farmOS version in composer.lock")
-      else .resolved = ($matches[0] | {version, source, dist}) end
-    ' "$stage/build.json" > "$stage/resolved.json"
-    mv "$stage/resolved.json" "$stage/build.json"
-    snapshot "$stage" "$source_dir"
-    if fixed_output --no-update-lock-file "$flake#farmos-app"; then
+      else {resolved: ($matches[0] | {version, source, dist}), prodHash:""} end
+    ' "$stage/composer/composer.lock" > "$stage/build.json"
+    if fixed_output farmos-app; then
         hash=$("${nix_cmd[@]}" hash path --type sha256 "$result")
     fi
     jq --arg hash "$hash" '.prodHash = $hash' "$stage/build.json" > "$stage/hashed.json"
     mv "$stage/hashed.json" "$stage/build.json"
-    snapshot "$stage" "$source_dir"
-    fixed_output --no-update-lock-file "$flake#farmos-app" || fail "Application hash changed during preparation"
+    fixed_output farmos-app || fail "Application hash changed during preparation"
+    rm "$stage/.preparing"
 }
 
+# Assemble the flake once. Keep the previous inputs usable if resolution fails.
 prepare() (
-    local stage
-    [[ ! -L build && ! -L $inputs ]] || fail "Build directories cannot be symbolic links"
+    local temp stage flake name
+    [[ ! -L build && ! -L $inputs && ! -L $source_dir ]] || fail "Build directories cannot be symbolic links"
     mkdir -p build
     mkdir .prepare-build.lock 2>/dev/null || fail "Another preparation is running or .prepare-build.lock needs removal"
     trap 'rm -rf .prepare-build.lock' EXIT
-    stage=$(mktemp -d .prepare-build.lock/inputs.XXXXXXXXXXXX)
-    touch "$stage/.preparing"
-    if [[ $project == farmos ]]; then
-        echo '{"resolved":{},"prodHash":""}' > "$stage/build.json"
+    temp=$(mktemp -d .prepare-build.lock/flake.XXXXXXXXXXXX)
+    flake="path:$PWD/$temp"
+    stage=$temp/.build-inputs
+    mkdir "$stage"
+    shopt -s dotglob nullglob
+    for name in flake.nix default.nix images; do
+        copy_source "$name" "$temp/$name"
+    done
+
+    if $prepared; then
+        [[ ! -e $inputs/.preparing && -s $inputs/flake.lock ]] || fail "Missing or incomplete inputs. Prepare the images again."
+        copy_source "$inputs/flake.lock" "$temp/flake.lock"
+        if [[ $project == farmos ]]; then
+            copy_source "$inputs/build.json" "$stage/build.json"
+            copy_source "$inputs/composer" "$stage/composer"
+            [[ -s $stage/composer/composer.json && -s $stage/composer/composer.lock ]] || fail "Missing Composer inputs"
+            jq -e '.resolved.version and (.prodHash | length > 0)' "$stage/build.json" >/dev/null ||
+                fail "Incomplete farmOS inputs. Run just prepare-inputs again."
+        fi
+    else
+        if [[ -n ${DRUPAL_PACKAGES_PATH:-} ]]; then
+            packages=$(cd "$DRUPAL_PACKAGES_PATH" && pwd)
+            set -- --override-input drupalPackages "path:$packages"
+        fi
+        "${nix_cmd[@]}" flake update --refresh --flake "$flake" "$@"
+        [[ -s $temp/flake.lock ]] || fail "Nix did not generate a flake lock"
+        if [[ $project == farmos ]]; then resolve_farmos; fi
+        cp -R "$stage" .prepare-build.lock/inputs
+        cp "$temp/flake.lock" .prepare-build.lock/inputs/
+        rm -rf "$inputs"
+        mv .prepare-build.lock/inputs "$inputs"
     fi
-    snapshot "$stage" "$source_dir"
-    if [[ -n ${DRUPAL_PACKAGES_PATH:-} ]]; then
-        packages=$(cd "$DRUPAL_PACKAGES_PATH" && pwd)
-        set -- --override-input drupalPackages "path:$packages"
-    fi
-    "${nix_cmd[@]}" flake update --refresh --flake "$flake" "$@" --output-lock-file "$PWD/$stage/flake.lock"
-    [[ -s $stage/flake.lock ]] || fail "Nix did not generate a flake lock"
-    snapshot "$stage" "$source_dir"
-    if [[ $project == farmos ]]; then resolve_farmos; fi
-    rm -f "$stage/.preparing" "$stage/nix.log"
-    snapshot "$stage" "$source_dir"
-    rm -rf "$inputs"
-    mv "$stage" "$inputs"
+    rm -rf "$source_dir"
+    mv "$temp" "$source_dir"
 )

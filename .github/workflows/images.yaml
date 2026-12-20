@@ -22,22 +22,19 @@ permissions:
   contents: read
 
 jobs:
-  drupal:
-    name: Drupal
-    if: inputs.project != 'farmos'
+  images:
+    name: ${{ matrix.project == 'drupal' && 'Drupal' || 'farmOS' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        project: >-
+          ${{ fromJSON(inputs.project == 'drupal' && '["drupal"]' ||
+                       inputs.project == 'farmos' && '["farmos"]' ||
+                       '["drupal","farmos"]') }}
     permissions:
       contents: read
       packages: write
-    uses: ./.github/workflows/drupal-images.yaml
+    uses: ./.github/workflows/build-images.yaml
     with:
-      publish: ${{ github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.publish) }}
-
-  farmos:
-    name: farmOS
-    if: inputs.project != 'drupal'
-    permissions:
-      contents: read
-      packages: write
-    uses: ./.github/workflows/farmos-images.yaml
-    with:
+      project: ${{ matrix.project }}
       publish: ${{ github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.publish) }}

@@ -154,12 +154,10 @@ After changing the local packages or removing the override, build without
 
 ## GitHub Actions
 
-[Container images](.github/workflows/images.yaml) coordinates the
-[Drupal](.github/workflows/drupal-images.yaml) and
-[farmOS](.github/workflows/farmos-images.yaml) workflows. Both use the
-[shared preparation action](.github/actions/prepare-inputs/action.yaml) and
-[build workflow](.github/workflows/build-images.yaml) on native Ubuntu 26.04
-AMD64 and ARM64 runners.
+[Container images](.github/workflows/images.yaml) selects the projects to build
+and calls the [shared build workflow](.github/workflows/build-images.yaml) once
+per project. Drupal and farmOS run independently on native Ubuntu 26.04 AMD64
+and ARM64 runners.
 
 | Trigger | Builds | Publishes |
 | --- | --- | --- |

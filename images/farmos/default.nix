@@ -11,6 +11,7 @@ build {
   title = "farmOS";
   profile = profile // {
     inherit variants;
+    image-tag = profile.image-tag or "4";
     version = profile.resolved.version or "unresolved";
   };
   app = if app == null then null else app.farmosProduction;

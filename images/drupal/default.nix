@@ -16,6 +16,8 @@ let
   prefix = lib.toUpper project;
   imageName = profile."image-name" or "ghcr.io/wotnak/${project}";
   baseTag = profile."image-tag" or "latest";
+  variantTag = variant:
+    if profile ? image-tag || app != null then "${baseTag}-${variant}" else variant;
   variants = profile.variants or ([ "runtime" "devtools" ] ++ lib.optional (app != null) "production");
   enabled = variant: builtins.elem variant variants;
   uid = 65532;
@@ -232,13 +234,13 @@ let
   };
 
   runtimeImage = mkImage {
-    tag = "${baseTag}-runtime";
+    tag = variantTag "runtime";
     root = runtimeRoot;
     config = serverConfig "${title} PHP runtime for a supplied application";
   };
 
   devtoolsImage = mkImage {
-    tag = "${baseTag}-devtools";
+    tag = variantTag "devtools";
     root = devtoolsRoot;
     config = let base = imageConfig "${title} CLI tools and mountable FrankenPHP Xdebug"; in base // {
       Env = base.Env ++ [ "COMPOSER_HOME=/tmp/composer" ];

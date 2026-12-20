@@ -27,8 +27,8 @@ start the server. Configure your database and trusted hosts in Drupal's
 `web/sites/default/settings.php`.
 
 ```sh
-docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/opt/drupal" ghcr.io/wotnak/drupal:latest-devtools composer install
-docker run --rm -p 127.0.0.1:8080:8080 -v "$PWD:/opt/drupal" ghcr.io/wotnak/drupal:latest-runtime
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/opt/drupal" ghcr.io/wotnak/drupal:devtools composer install
+docker run --rm -p 127.0.0.1:8080:8080 -v "$PWD:/opt/drupal" ghcr.io/wotnak/drupal:runtime
 ```
 
 The runtime expects `web/index.php` and `vendor/autoload.php`. Allow UID 65532
@@ -67,9 +67,9 @@ The `ghcr.io/wotnak/farmos` repository provides three variants.
 
 | Tag | Use |
 | --- | --- |
-| `latest` | Bundled farmOS application |
-| `latest-runtime` | A supplied project mounted at `/opt/farmos` |
-| `latest-devtools` | Local development with a locked farmOS project template |
+| `4` | Bundled farmOS application |
+| `4-runtime` | A supplied project mounted at `/opt/farmos` |
+| `4-devtools` | Local development with a locked farmOS project template |
 
 Pin a digest for a fixed deployment.
 
@@ -116,8 +116,8 @@ all recipes.
 
 | Command | Repository | Tags loaded into Docker |
 | --- | --- | --- |
-| `just drupal-load` | `ghcr.io/wotnak/drupal` | `latest-runtime`, `latest-devtools` |
-| `just load` | `ghcr.io/wotnak/farmos` | `latest`, `latest-runtime`, `latest-devtools` |
+| `just drupal-load` | `ghcr.io/wotnak/drupal` | `runtime`, `devtools` |
+| `just load` | `ghcr.io/wotnak/farmos` | `4`, `4-runtime`, `4-devtools` |
 
 Use `--variant` to load a single image. For example,
 `just load --variant runtime --prepared` loads the farmOS runtime using the

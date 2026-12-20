@@ -163,7 +163,6 @@ AMD64 and ARM64 runners.
 
 | Trigger | Builds | Publishes |
 | --- | --- | --- |
-| Pull request | Drupal runtime and devtools | No |
 | Push to `main` or daily at 06:00 Europe/Warsaw | Drupal and farmOS | Yes |
 | Manual run | Choose either project or both | Only when enabled on `main` |
 

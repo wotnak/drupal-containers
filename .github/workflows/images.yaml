@@ -1,7 +1,6 @@
 name: Container images
 
 on:
-  pull_request:
   push:
     branches: [main]
   schedule:
@@ -23,14 +22,9 @@ permissions:
   contents: read
 
 jobs:
-  drupal-pr:
-    name: Build Drupal
-    if: github.event_name == 'pull_request'
-    uses: ./.github/workflows/drupal-images.yaml
-
   drupal:
     name: Drupal
-    if: github.event_name != 'pull_request' && inputs.project != 'farmos'
+    if: inputs.project != 'farmos'
     permissions:
       contents: read
       packages: write
@@ -40,7 +34,7 @@ jobs:
 
   farmos:
     name: farmOS
-    if: github.event_name != 'pull_request' && inputs.project != 'drupal'
+    if: inputs.project != 'drupal'
     permissions:
       contents: read
       packages: write

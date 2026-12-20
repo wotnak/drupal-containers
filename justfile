@@ -9,12 +9,19 @@ drupal-load:
     #!/usr/bin/env bash
     set -eu
     source=$(python3 scripts/nix_source.py --standalone)
-    if [[ -n ${DRUPAL_PACKAGES_PATH:-} ]]; then
-        set -- --override-input drupalPackages "path:$DRUPAL_PACKAGES_PATH"
-    fi
+    packages=$(python3 scripts/nix_source.py --packages-input)
+    nix flake lock "$source" --override-input drupalPackages "$packages" --output-lock-file build/drupal-source/flake.lock
     for image in drupal-runtime drupal-devtools; do
-        nix run "$@" "$source#$image.copyToDockerDaemon"
+        nix run --no-update-lock-file "$source#$image.copyToDockerDaemon"
     done
+
+# Refresh the standalone flake lock from drupal-nix-packages main
+update-packages:
+    #!/usr/bin/env bash
+    set -eu
+    source=$(python3 scripts/nix_source.py --standalone)
+    packages=$(DRUPAL_PACKAGES_PATH= python3 scripts/nix_source.py --packages-input)
+    nix flake lock "$source" --override-input drupalPackages "$packages" --output-lock-file flake.lock
 
 # Verify that the Drupal runtime serves a project installed by devtools
 drupal-test:

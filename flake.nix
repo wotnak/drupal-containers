@@ -8,7 +8,8 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     drupalPackages = {
-      url = "github:wotnak/drupal-nix-packages";
+      # Nix 2.35's github: fetcher assumes SHA-1 Git object IDs.
+      url = "https://github.com/wotnak/drupal-nix-packages/archive/refs/heads/main.tar.gz";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };

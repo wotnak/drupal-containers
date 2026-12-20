@@ -15,7 +15,7 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build_config import PROFILE_KEYS, load, normalize
-from nix_source import flake_ref, snapshot
+from nix_source import flake_ref, packages_input, snapshot
 
 
 HASH = re.compile(r"^\s*got:\s*(sha256-[A-Za-z0-9+/]{43}=)\s*$", re.MULTILINE)
@@ -190,13 +190,10 @@ def prepare(root, *, configuration=None):
         nix = Nix(root)
         print("Refreshing Nix flake inputs...", flush=True)
         source = snapshot(root)
-        # Save the resolved package revision with the release for every variant
-        # and architecture. An explicit output also records local overrides.
-        options = []
-        if packages := os.environ.get("DRUPAL_PACKAGES_PATH"):
-            options = ["--override-input", "drupalPackages", f"path:{Path(packages).resolve()}"]
+        # Share the resolved packages archive across all variants and architectures.
         release_lock = inputs / "flake.lock"
-        nix.checked("flake", "update", "--flake", flake_ref(source), *options,
+        nix.checked("flake", "update", "--flake", flake_ref(source),
+                    "--override-input", "drupalPackages", packages_input(),
                     "--output-lock-file", str(release_lock))
         if not release_lock.is_file():
             raise PreparationError("Nix did not generate the release lock file")

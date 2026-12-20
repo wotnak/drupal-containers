@@ -8,14 +8,16 @@ thread-safe PHP build.
 ## Run a Drupal project
 
 On Linux with Docker and Nix flakes enabled, clone the containers project.
-Nix fetches [drupal-nix-packages](https://github.com/wotnak/drupal-nix-packages)
-from GitHub. The development shell includes [just](https://github.com/casey/just)
-and Python.
+Fresh image builds use the `main` branch of
+[drupal-nix-packages](https://github.com/wotnak/drupal-nix-packages).
+Both repositories use SHA-256 Git object IDs. For compatibility with Nix
+2.35, Git resolves the branch and Nix fetches the corresponding archive.
+The development shell includes [just](https://github.com/casey/just) and Python.
 
 ```sh
 git clone https://github.com/wotnak/drupal-containers.git
 cd drupal-containers
-nix develop
+nix develop path:.
 just drupal-load
 just drupal-test
 ```
@@ -36,10 +38,12 @@ Check `/healthz` on port 8080 for server readiness.
 
 To bundle an installed application, add these inputs to your own flake.
 The `follows` declaration keeps both projects on the same packages revision.
+Refresh the packages input with `nix flake update drupalPackages` in your
+own project when `main` changes.
 
 ```nix
-inputs.drupalPackages.url = "github:wotnak/drupal-nix-packages";
-inputs.drupalImages.url = "github:wotnak/drupal-containers";
+inputs.drupalPackages.url = "https://github.com/wotnak/drupal-nix-packages/archive/refs/heads/main.tar.gz";
+inputs.drupalImages.url = "https://github.com/wotnak/drupal-containers/archive/4cc8ba83a38720ec2fbb7113d05189461e7c526fc345a448d2fed4375e70b47f.tar.gz";
 inputs.drupalImages.inputs.drupalPackages.follows = "drupalPackages";
 ```
 
@@ -115,6 +119,16 @@ files and Nix lock in `.build-inputs/`. The standalone `flake.lock` stays
 unchanged. Select one suite with `just test --variant production --suite http --loaded`.
 Reports are saved under `build/tests/`.
 
+### How package updates work
+
+`just drupal-load` resolves `main` once for both images. Fresh farmOS builds
+resolve it once per release. Using `--prepared` reuses that release's lock,
+even if `main` has moved.
+
+Direct Nix commands such as `nix develop path:.` use the checked-in
+`flake.lock`. Run `just update-packages` to refresh only its packages entry
+from `main`. Commit the updated lock to share it.
+
 ### Test local package changes
 
 To use an unpublished packages checkout, set the override before starting
@@ -122,7 +136,7 @@ the shell. It also applies to `just drupal-load` and fresh farmOS builds.
 
 ```sh
 export DRUPAL_PACKAGES_PATH=/absolute/path/to/drupal-nix-packages
-nix develop --override-input drupalPackages "path:$DRUPAL_PACKAGES_PATH"
+nix develop --override-input drupalPackages "path:$DRUPAL_PACKAGES_PATH" path:.
 ```
 
 Run `just prepare-inputs` again after changing the local packages or removing

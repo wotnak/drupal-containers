@@ -1,16 +1,10 @@
 /build/
 /flake.lock
 /.env
-/examples/**/.env
-/examples/prod/backups/
-/examples/prod-contrib/backups/
 /result
 /result-*
 /.direnv/
 .DS_Store
-__pycache__/
-*.py[cod]
 node_modules/
 /.build-inputs/
 /.prepare-build.lock/
-/examples/dev/project/

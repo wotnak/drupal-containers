@@ -6,7 +6,6 @@
   app,
   project ? "drupal",
   title ? "Drupal",
-  extraExtensions ? [ ],
   bundledServer ? null,
   setup ? (_: ""),
 }:
@@ -28,9 +27,6 @@ let
   developmentTools = devtools.tools;
 
   environment = pkgs.replaceVars ./scripts/environment.php { inherit prefix; };
-  checkRuntime = pkgs.replaceVars ./check-runtime.php {
-    extraExtensions = builtins.toJSON extraExtensions;
-  };
   serveProject = pkgs.replaceVars ./scripts/serve-project { inherit project applicationRoot; };
   startServer = pkgs.replaceVars ./scripts/start-server { inherit prefix project applicationRoot; };
   cron = pkgs.replaceVars ./scripts/cron { inherit prefix applicationRoot; };
@@ -66,7 +62,6 @@ let
       bin=$out/usr/bin
       mkdir -p $out/etc "$root" "$bin" "$share" $out/tmp
       ln -s /bin/env "$bin/env"
-      cp ${checkRuntime} "$share/check-runtime.php"
       cp ${environment} "$share/environment.php"
 
       ${if devtools then installTools else ''
@@ -132,6 +127,14 @@ let
 
   serverConfig = description: imageConfig description // {
     Entrypoint = [ "/usr/bin/${project}-server" ];
+    Healthcheck = {
+      Test = [ "CMD" "/bin/wget" "-q" "-Y" "off" "-O" "/dev/null" "http://127.0.0.1:8080/healthz" ];
+      # Docker stores durations in nanoseconds.
+      Interval = 30 * 1000000000;
+      Timeout = 3 * 1000000000;
+      StartPeriod = 10 * 1000000000;
+      Retries = 3;
+    };
     ExposedPorts = {
       "8080/tcp" = { };
       "8443/tcp" = { };

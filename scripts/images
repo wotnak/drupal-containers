@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Local builds. Just supplies the project and loads the user's .env.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+source scripts/prepare-build
+
+project=$1 operation=$2
+shift 2
+configuration=${CONFIGURATION:-}
+system=${NIX_SYSTEM:-}
+variant="" prepared=false
+while (($#)); do
+    case "$1" in
+        --configuration) configuration=$2; shift ;;
+        --variant) variant=$2; shift ;;
+        --prepared) prepared=true ;;
+        --system) system=$2; shift ;;
+        --nix) NIX=$2; shift ;;
+        --nix-flags) NIX_FLAGS=$2; shift ;;
+        *) fail "Unknown option: $1" ;;
+    esac
+    shift
+done
+case "$project" in
+    drupal) inputs=build/drupal-inputs; source_dir=build/drupal-source ;;
+    farmos) inputs=.build-inputs; source_dir=build/nix-source ;;
+    *) fail "Unknown image project: $project" ;;
+esac
+flake="path:$PWD/$source_dir"
+if [[ -z $system ]]; then
+    case $(uname -m) in
+        arm64|aarch64) system=aarch64-linux ;;
+        x86_64|amd64) system=x86_64-linux ;;
+        *) fail "Set NIX_SYSTEM to the target Linux architecture" ;;
+    esac
+fi
+nix_cmd=("${NIX:-nix}")
+if [[ -n ${NIX_FLAGS:-} ]]; then
+    flags=$(xargs -n1 printf '%s\n' <<< "$NIX_FLAGS")
+    while IFS= read -r flag; do nix_cmd+=("$flag"); done <<< "$flags"
+else
+    nix_cmd+=(--extra-experimental-features 'nix-command flakes')
+fi
+
+if [[ -n $configuration ]]; then
+    profile=$(jq -L scripts -ce --arg project "$project" 'include "images"; profile($project)' "$configuration")
+else
+    profile=$(jq -L scripts -cne --arg project "$project" 'include "images"; from_environment($project)')
+fi
+check_profile() {
+    [[ ! -e .prepare-build.lock && ! -e $inputs/.preparing && -s $inputs/flake.lock && -s $inputs/build.json ]] ||
+        fail "Missing or incomplete inputs. Prepare the images again."
+    jq -e --argjson expected "$profile" '
+        ({project, "image-name", "image-tag", variants} == $expected) and
+        (.resolved | type == "object") and (.prodHash | type == "string")
+    ' "$inputs/build.json" >/dev/null || fail "Missing or changed image configuration. Prepare the images again."
+}
+enabled() { jq -e --arg v "$1" '.variants | index($v) != null' <<< "$profile" >/dev/null; }
+image() { jq -L scripts -r --arg v "$1" 'include "images"; image($v)' <<< "$profile"; }
+output() { jq -L scripts -r --arg v "$1" 'include "images"; output($v)' <<< "$profile"; }
+build() {
+    local attr
+    attr=$(output "$1")
+    "${nix_cmd[@]}" build --no-update-lock-file --system "$system" "$flake#$attr" --out-link "build/$attr"
+}
+load() {
+    local attr
+    attr=$(output "$1")
+    build "$1"
+    # The loader runs on the host even when Nix builds for remote Linux.
+    "${nix_cmd[@]}" run --no-update-lock-file "$flake#skopeo-nix2container" -- \
+        --insecure-policy copy "nix:$PWD/build/$attr" "docker-daemon:$(image "$1")"
+}
+
+if [[ -n $variant ]]; then
+    enabled "$variant" || fail "Variant $variant is not enabled by IMAGE_VARIANTS"
+    variants=("$variant")
+else
+    variants=()
+    while read -r name; do variants+=("$name"); done < <(jq -r '.variants[]' <<< "$profile")
+fi
+case $operation in
+    prepare) prepare; exit ;;
+    build|load|push) ;;
+    *) fail "Unknown operation: $operation" ;;
+esac
+if $prepared; then
+    check_profile
+    snapshot "$inputs" "$source_dir"
+else
+    prepare
+fi
+for v in "${variants[@]}"; do
+    if [[ $operation == build ]]; then build "$v"; else load "$v"; fi
+done
+if [[ $operation == push ]]; then
+    for v in "${variants[@]}"; do docker push "$(image "$v")"; done
+fi

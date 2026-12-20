@@ -1,73 +1,69 @@
-name: Check Drupal images
+name: Build and publish Drupal images
 
 on:
-  pull_request:
-  push:
-    branches: [main]
-  workflow_dispatch:
+  workflow_call:
+    secrets:
+      REGISTRY_USERNAME:
+        required: false
+      REGISTRY_PASSWORD:
+        required: false
+    inputs:
+      environment:
+        type: string
+        default: ''
+      publish:
+        type: boolean
+        default: false
 
-permissions:
-  contents: read
+concurrency:
+  group: drupal-images-${{ inputs.environment || github.ref }}
+  cancel-in-progress: false
 
 jobs:
   prepare:
     name: Resolve Drupal build inputs
-    runs-on: ubuntu-24.04
+    environment:
+      name: ${{ github.event_name != 'pull_request' && inputs.environment || '' }}
+      deployment: false
+    permissions:
+      contents: read
+    runs-on: ubuntu-26.04
+    outputs:
+      artifact: ${{ steps.inputs.outputs.artifact }}
+      repository: ${{ steps.inputs.outputs.repository }}
+      registry: ${{ steps.inputs.outputs.registry }}
+      matrix: ${{ steps.inputs.outputs.matrix }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: cachix/install-nix-action@v31
-      - uses: extractions/setup-just@v4
+      - uses: ./.github/actions/prepare-inputs
+        id: inputs
+        env:
+          IMAGE_REPOSITORY: ${{ github.event_name != 'pull_request' && vars.IMAGE_REPOSITORY || '' }}
+          IMAGE_TAG: ${{ github.event_name != 'pull_request' && vars.IMAGE_TAG || '' }}
+          IMAGE_VARIANTS: ${{ github.event_name != 'pull_request' && vars.IMAGE_VARIANTS || '' }}
         with:
-          just-version: '1.60.0'
-      - run: just drupal-prepare
-      - name: Save the package source in case main changes between jobs
-        run: |
-          packages=$(nix flake prefetch --json --inputs-from path:./build/drupal-source drupalPackages | jq -er .storePath)
-          nix copy --to "file://$PWD/build/packages" "$packages"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: drupal-inputs
-          path: |
-            build/drupal-source/flake.lock
-            build/packages/
-          if-no-files-found: error
-          retention-days: 7
-          overwrite: true
+          project: drupal
+          recipe: drupal-prepare
+          source: build/drupal-source
+          environment: ${{ inputs.environment }}
 
-  smoke:
+  images:
+    name: ${{ matrix.group }}
     needs: prepare
-    name: Drupal runtime and devtools · ${{ matrix.system }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            system: x86_64-linux
-          - runner: ubuntu-24.04-arm
-            system: aarch64-linux
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 180
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: cachix/install-nix-action@v31
-      - run: python3 scripts/nix_source.py --standalone
-      - uses: actions/download-artifact@v8
-        with:
-          name: drupal-inputs
-          path: build/
-      - uses: nix-community/cache-nix-action@v7
-        with:
-          gc-max-store-size-linux: '2G'
-          primary-key: nix-${{ matrix.system }}-drupal-${{ hashFiles('flake.nix', 'build/drupal-source/flake.lock', 'default.nix', 'images/**') }}
-          restore-prefixes-first-match: nix-${{ matrix.system }}-drupal-
-      - uses: extractions/setup-just@v4
-        with:
-          just-version: '1.60.0'
-      - name: Restore the prepared package source
-        run: nix copy --all --from "file://$PWD/build/packages"
-      - run: just drupal-load --prepared
-      - run: just drupal-test
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    uses: ./.github/workflows/build-images.yaml
+    secrets:
+      REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+      REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+    with:
+      group: ${{ matrix.group }}
+      inputs-artifact: ${{ needs.prepare.outputs.artifact }}
+      images: ${{ toJSON(matrix.images) }}
+      repository: ${{ needs.prepare.outputs.repository }}
+      registry: ${{ needs.prepare.outputs.registry }}
+      environment: ${{ github.event_name != 'pull_request' && inputs.environment || '' }}
+      publish: ${{ inputs.publish && github.event_name != 'pull_request' }}

@@ -1,231 +1,112 @@
-#!/usr/bin/env python3
-"""Prepare one Composer configuration and fresh Nix inputs for this build."""
+#!/usr/bin/env bash
+# Sourced by the local and CI commands. Keep ignored inputs out of the Git checkout's flake.
+set -euo pipefail
 
-import argparse
-import json
-import os
-from pathlib import Path
-import re
-import shlex
-import shutil
-import subprocess
-import sys
-import tempfile
-import uuid
+fail() { printf '%s\n' "$*" >&2; exit 1; }
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from build_config import PROFILE_KEYS, load, normalize
-from nix_source import flake_ref, snapshot
+copy_source() {
+    local path=$1 target=$2 child
+    [[ ! -L $path ]] || fail "Unexpected symbolic link: $path"
+    if [[ -d $path ]]; then
+        mkdir "$target"
+        for child in "$path"/*; do
+            case ${child##*/} in .git|.env|.env.*) continue ;; esac
+            copy_source "$child" "$target/${child##*/}"
+        done
+    elif [[ -f $path ]]; then
+        cp "$path" "$target"
+    else
+        fail "Unexpected or missing build input: $path"
+    fi
+}
 
+snapshot() (
+    local input=$1 dest=$2 temp
+    [[ ! -L build && ! -L $dest && ! -L $input ]] || fail "Build directories cannot be symbolic links"
+    mkdir -p build
+    temp=$(mktemp -d build/.source.XXXXXX)
+    trap 'rm -rf "$temp"' EXIT
+    # Copy only the flake, image definitions and the files consumed by the release.
+    shopt -s dotglob nullglob
+    for name in flake.nix default.nix images; do
+        copy_source "$name" "$temp/$name"
+    done
+    mkdir "$temp/.build-inputs"
+    for name in build.json composer .preparing; do
+        if [[ -e $input/$name ]]; then copy_source "$input/$name" "$temp/.build-inputs/$name"; fi
+    done
+    if [[ -f $input/flake.lock ]]; then copy_source "$input/flake.lock" "$temp/flake.lock"; fi
+    rm -rf "$dest"
+    mv "$temp" "$dest"
+)
 
-HASH = re.compile(r"^\s*got:\s*(sha256-[A-Za-z0-9+/]{43}=)\s*$", re.MULTILINE)
+# A fixed-output build reports its actual hash on the first attempt.
+fixed_output() {
+    local log=$stage/nix.log
+    if result=$("${nix_cmd[@]}" build --system "$system" --no-link --print-out-paths "$@" 2>"$log"); then
+        [[ $result == /* && $result != *$'\n'* && -d $result ]] || fail "Expected one Nix output directory"
+        return 0
+    fi
+    hash=$(awk '/^[[:space:]]*got:[[:space:]]+sha256-/ {print $2}' "$log" | tail -1)
+    [[ $hash =~ ^sha256-[a-zA-Z0-9+/]{43}=$ ]] || { cat "$log" >&2; exit 1; }
+    return 1
+}
 
+resolve_farmos() {
+    local result hash expression
+    export PREPARE_SOURCE="path:$PWD/$source_dir" PREPARE_NONCE="${stage##*.}" PREPARE_HASH=""
+    expression='let
+      flake = builtins.getFlake (builtins.getEnv "PREPARE_SOURCE");
+      hash = builtins.getEnv "PREPARE_HASH";
+    in flake.packages.${builtins.currentSystem}.farmos-app.resolveDependencies.overrideAttrs (old: {
+      pname = old.pname + "-prepare-" + builtins.getEnv "PREPARE_NONCE";
+    } // (if hash == "" then {} else { outputHash = hash; }))'
+    if ! fixed_output --impure --expr "$expression"; then
+        PREPARE_HASH=$hash
+        fixed_output --impure --expr "$expression" || fail "Composer dependencies changed during preparation"
+    fi
+    mkdir "$stage/composer"
+    cp "$result/composer.json" "$result/composer.lock" "$stage/composer/"
+    jq -e 'type == "object"' "$stage/composer/composer.json" >/dev/null
+    jq -e --slurpfile lock "$stage/composer/composer.lock" '
+      [$lock[0] | (.packages + (."packages-dev" // []))[] | select(.name == "farmos/farmos")] as $matches |
+      if ($matches|length) != 1 or ($matches[0].version | type != "string" or length == 0)
+      then error("Expected one farmOS version in composer.lock")
+      else .resolved = ($matches[0] | {version, source, dist}) end
+    ' "$stage/build.json" > "$stage/resolved.json"
+    mv "$stage/resolved.json" "$stage/build.json"
+    if jq -e '.variants | index("production") != null' "$stage/build.json" >/dev/null; then
+        snapshot "$stage" "$source_dir"
+        if fixed_output --no-update-lock-file "$flake#farmos-app"; then
+            hash=$("${nix_cmd[@]}" hash path --type sha256 "$result")
+        fi
+        jq --arg hash "$hash" '.prodHash = $hash' "$stage/build.json" > "$stage/hashed.json"
+        mv "$stage/hashed.json" "$stage/build.json"
+        snapshot "$stage" "$source_dir"
+        fixed_output --no-update-lock-file "$flake#farmos-app" || fail "Application hash changed during preparation"
+    fi
+}
 
-class PreparationError(ValueError):
-    """Fresh build input preparation failed."""
-
-
-class Nix:
-    def __init__(self, root):
-        self.root = root
-        self.command = [os.environ.get("NIX", "nix")]
-        self.command += shlex.split(os.environ.get("NIX_FLAGS", '--extra-experimental-features "nix-command flakes"'))
-        self.system = os.environ.get("NIX_SYSTEM")
-
-    def run(self, *args):
-        return subprocess.run(self.command + list(args), cwd=self.root, text=True, capture_output=True)
-
-    def checked(self, *args):
-        result = self.run(*args)
-        if result.returncode:
-            raise PreparationError(result.stderr.strip() or result.stdout.strip() or "Nix command failed")
-        return result.stdout.strip()
-
-    def build(self, *args):
-        # Explicit path flakes include ignored generated inputs without changing
-        # the checkout's Git index. Copy only the files needed by the flake.
-        if any(arg.startswith('.#') for arg in args):
-            source = flake_ref(snapshot(self.root))
-            args = tuple(source + arg[1:] if arg.startswith('.#') else arg for arg in args)
-        command = ["build", *args, "--no-link", "--print-out-paths"]
-        if self.system:
-            command += ["--system", self.system]
-        return self.run(*command)
-
-    def resolver_expression(self, attribute, nonce, output_hash=None):
-        system = json.dumps(self.system) if self.system else "builtins.currentSystem"
-        overrides = f'pname = old.pname + "-prepare-{nonce}";'
-        if output_hash is not None:
-            overrides += f" outputHash = {json.dumps(output_hash)};"
-        source = flake_ref(snapshot(self.root))
-        return (f"let flake = builtins.getFlake {json.dumps(source)}; "
-                f"in flake.packages.${{{system}}}.{json.dumps(attribute)}.resolveDependencies"
-                f".overrideAttrs (old: {{ {overrides} }})")
-
-
-def actual_hash(result):
-    matches = HASH.findall(result.stderr + "\n" + result.stdout)
-    if not matches:
-        raise PreparationError(result.stderr.strip() or result.stdout.strip() or "Nix failed without an output hash")
-    return matches[-1]
-
-
-def output_path(result):
-    if result.returncode:
-        raise PreparationError(result.stderr.strip() or "Nix build failed")
-    paths = result.stdout.strip().splitlines()
-    if len(paths) != 1 or not Path(paths[0]).is_absolute():
-        raise PreparationError("Nix did not return exactly one absolute output path")
-    return Path(paths[0])
-
-
-def write_build(root, data):
-    path = root / ".build-inputs/build.json"
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, prefix=".build-",
-                                         suffix=".json", delete=False) as output:
-            temporary = Path(output.name)
-            json.dump(data, output, indent=2)
-            output.write("\n")
-        os.replace(temporary, path)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
-
-
-def locked_release(lock):
-    if not isinstance(lock, dict):
-        raise PreparationError("Composer lock must contain an object")
-    packages = []
-    for key in ("packages", "packages-dev"):
-        entries = lock.get(key, [])
-        if not isinstance(entries, list) or any(not isinstance(entry, dict) for entry in entries):
-            raise PreparationError("Composer lock packages must be arrays of objects")
-        packages.extend(entries)
-    matches = [package for package in packages if package.get("name") == "farmos/farmos"]
-    if len(matches) != 1 or not isinstance(matches[0].get("version"), str) or not matches[0]["version"]:
-        raise PreparationError("Composer lock must identify exactly one farmos/farmos version")
-    resolved = {key: matches[0].get(key) for key in ("version", "source", "dist")}
-    if any(resolved[key] is not None and not isinstance(resolved[key], dict) for key in ("source", "dist")):
-        raise PreparationError("Locked farmOS source and dist must be objects or null")
-    return resolved
-
-
-def resolve_composer(root, nix):
-    attribute = "farmos-app"
-    # A unique derivation name forces live dependency resolution even when the
-    # configured constraint resolves to the same packages as a previous invocation.
-    nonce = uuid.uuid4().hex
-    expression = nix.resolver_expression(attribute, nonce)
-    result = nix.build("--impure", "--expr", expression)
-    if result.returncode:
-        resolved_hash = actual_hash(result)
-        expression = nix.resolver_expression(attribute, nonce, resolved_hash)
-        result = nix.build("--impure", "--expr", expression)
-    resolved = output_path(result)
-    destination = root / ".build-inputs/composer"
-    destination.mkdir(parents=True)
-    for name in ("composer.json", "composer.lock"):
-        source = resolved / name
-        if not isinstance(json.loads(source.read_text()), dict):
-            raise PreparationError(f"Resolver returned invalid {name}")
-        shutil.copyfile(source, destination / name)
-    return locked_release(json.loads((destination / "composer.lock").read_text()))
-
-
-def prepare_app_hash(root, nix, data, field, attribute):
-    print(f"Calculating application output hash for {attribute}...", flush=True)
-    result = nix.build(f'.#"{attribute}"')
-    if result.returncode:
-        value = actual_hash(result)
-    else:
-        # A substituted output can succeed without a mismatch. Record its hash
-        # explicitly rather than leaving the provisional empty value behind.
-        value = nix.checked("hash", "path", "--type", "sha256", str(output_path(result)))
-        if not re.fullmatch(r"sha256-[A-Za-z0-9+/]{43}=", value):
-            raise PreparationError("Nix returned an invalid application output hash")
-    data[field] = value
-    write_build(root, data)
-    # This regular build verifies the calculated hash. No reproducibility rebuild.
-    if result.returncode:
-        output_path(nix.build(f'.#"{attribute}"'))
-
-
-def clear_generated(root):
-    build = root / "build"
-    if build.is_symlink():
-        raise PreparationError("Build output directory must not be a symlink")
-    source = build / "nix-source"
-    if source.is_symlink():
-        source.unlink()
-    elif source.exists():
-        shutil.rmtree(source)
-    if (root / ".build-inputs").exists():
-        shutil.rmtree(root / ".build-inputs")
-
-
-def prepare(root, *, configuration=None):
-    root = root.resolve()
-    if configuration is None:
-        profile = load()
-    else:
-        settings = json.loads(Path(configuration).read_text())
-        if not isinstance(settings, dict):
-            raise PreparationError("Build configuration must be an object")
-        profile = normalize({key: settings[key] for key in PROFILE_KEYS if key in settings})
-    lock = root / ".prepare-build.lock"
-    try:
-        lock.mkdir()
-    except FileExistsError:
-        raise PreparationError("Another preparation is running, or .prepare-build.lock needs removal after an interrupted run") from None
-    try:
-        clear_generated(root)
-        inputs = root / ".build-inputs"
-        inputs.mkdir()
-        marker = inputs / ".preparing"
-        marker.touch()
-        data = {**profile, "resolved": {}, "prodHash": ""}
-        write_build(root, data)
-        nix = Nix(root)
-        print("Refreshing Nix flake inputs...", flush=True)
-        source = snapshot(root)
-        options = []
-        if packages := os.environ.get("DRUPAL_PACKAGES_PATH"):
-            options = ["--override-input", "drupalPackages", f"path:{Path(packages).resolve()}"]
-        release_lock = inputs / "flake.lock"
-        nix.checked("flake", "update", "--refresh", "--flake", flake_ref(source),
-                    *options, "--output-lock-file", str(release_lock))
-        if not release_lock.is_file():
-            raise PreparationError("Nix did not generate the release lock file")
-        print("Resolving fresh Composer dependencies...", flush=True)
-        data["resolved"] = resolve_composer(root, nix)
-        write_build(root, data)
-        if "production" in profile["variants"]:
-            prepare_app_hash(root, nix, data, "prodHash", "farmos-app")
-        marker.unlink()
-        snapshot(root)
-        print("Prepared fresh build inputs in .build-inputs/; Nix source is build/nix-source.", flush=True)
-        return data
-    except BaseException:
-        clear_generated(root)
-        raise
-    finally:
-        lock.rmdir()
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--configuration", type=Path,
-                        help="Build profile JSON")
-    args = parser.parse_args(argv)
-    try:
-        prepare(Path(__file__).resolve().parent.parent, configuration=args.configuration)
-    except (OSError, ValueError, KeyboardInterrupt) as error:
-        print(f"Build input preparation failed: {error}. Run scripts/prepare-build again before building.", file=sys.stderr)
-        return 1
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+prepare() (
+    local stage
+    [[ ! -L build && ! -L $inputs ]] || fail "Build directories cannot be symbolic links"
+    mkdir -p build
+    mkdir .prepare-build.lock 2>/dev/null || fail "Another preparation is running or .prepare-build.lock needs removal"
+    trap 'rm -rf .prepare-build.lock' EXIT
+    stage=$(mktemp -d .prepare-build.lock/inputs.XXXXXXXXXXXX)
+    touch "$stage/.preparing"
+    jq '. + {resolved:{},prodHash:""}' <<< "$profile" > "$stage/build.json"
+    snapshot "$stage" "$source_dir"
+    if [[ -n ${DRUPAL_PACKAGES_PATH:-} ]]; then
+        packages=$(cd "$DRUPAL_PACKAGES_PATH" && pwd)
+        set -- --override-input drupalPackages "path:$packages"
+    fi
+    "${nix_cmd[@]}" flake update --refresh --flake "$flake" "$@" --output-lock-file "$PWD/$stage/flake.lock"
+    [[ -s $stage/flake.lock ]] || fail "Nix did not generate a flake lock"
+    snapshot "$stage" "$source_dir"
+    if [[ $project == farmos ]]; then resolve_farmos; fi
+    rm -f "$stage/.preparing" "$stage/nix.log"
+    snapshot "$stage" "$source_dir"
+    rm -rf "$inputs"
+    mv "$stage" "$inputs"
+)

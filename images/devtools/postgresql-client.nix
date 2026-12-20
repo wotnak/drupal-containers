@@ -50,8 +50,7 @@ postgresql.overrideAttrs (old: {
   # The original hook wraps initdb, which is deliberately absent here.
   postFixup = "";
 
-  # Upstream's check-world needs the server removed above. Image integration
-  # checks cover connections and a database dump/restore with these clients.
+  # Upstream's check-world needs the server removed above.
   doInstallCheck = false;
 
   meta = old.meta // {

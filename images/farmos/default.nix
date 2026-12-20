@@ -11,10 +11,9 @@ build {
   title = "farmOS";
   profile = profile // {
     inherit variants;
-    version = profile.resolved.version or (profile."farmos-version" or (profile."image-tag" or "latest"));
+    version = profile.resolved.version or "unresolved";
   };
   app = if app == null then null else app.farmosProduction;
-  extraExtensions = [ "bcmath" "exif" "geos" ];
   bundledServer = ./scripts/farmos-server;
 
   # Settings are also available as templates for supplied projects.

@@ -78,6 +78,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           NIX_SYSTEM: x86_64-linux
         run: just prepare-inputs --configuration "$RUNNER_TEMP/configuration.json"
+      - name: Save the package source in case main changes between jobs
+        run: |
+          packages=$(nix flake prefetch --json --inputs-from path:./build/nix-source drupalPackages | jq -er .storePath)
+          nix copy --to "file://$PWD/.build-inputs/packages" "$packages"
       - name: Select image builds
         id: plan
         shell: bash
@@ -94,9 +98,11 @@ jobs:
               esac ;;
             *) registry=docker.io ;;
           esac
-          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
-          echo "image-name=$image_name" >> "$GITHUB_OUTPUT"
-          echo "registry=$registry" >> "$GITHUB_OUTPUT"
+          {
+            echo "matrix=$matrix"
+            echo "image-name=$image_name"
+            echo "registry=$registry"
+          } >> "$GITHUB_OUTPUT"
       - name: Share resolved build inputs
         uses: actions/upload-artifact@v7
         with:

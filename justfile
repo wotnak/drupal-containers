@@ -4,24 +4,34 @@ set positional-arguments
 default:
     @just --list
 
-# Load the generic Drupal runtime and devtools into Docker
-drupal-load:
+# Resolve fresh Nix inputs for the Drupal runtime and devtools
+drupal-prepare:
     #!/usr/bin/env bash
     set -eu
     source=$(python3 scripts/nix_source.py --standalone)
-    packages=$(python3 scripts/nix_source.py --packages-input)
-    nix flake lock "$source" --override-input drupalPackages "$packages" --output-lock-file build/drupal-source/flake.lock
-    for image in drupal-runtime drupal-devtools; do
-        nix run --no-update-lock-file "$source#$image.copyToDockerDaemon"
-    done
+    if [[ -n ${DRUPAL_PACKAGES_PATH:-} ]]; then
+        packages=$(cd "$DRUPAL_PACKAGES_PATH" && pwd)
+        set -- --override-input drupalPackages "path:$packages"
+    fi
+    nix flake update --refresh --flake "$source" "$@"
 
-# Refresh the standalone flake lock from drupal-nix-packages main
-update-packages:
+# Load the Drupal runtime and devtools into Docker [--prepared]
+drupal-load mode="":
     #!/usr/bin/env bash
     set -eu
-    source=$(python3 scripts/nix_source.py --standalone)
-    packages=$(DRUPAL_PACKAGES_PATH= python3 scripts/nix_source.py --packages-input)
-    nix flake lock "$source" --override-input drupalPackages "$packages" --output-lock-file flake.lock
+    case "$1" in
+        "") just drupal-prepare ;;
+        --prepared)
+            if [[ ! -f build/drupal-source/flake.lock ]]; then
+                echo "Run just drupal-prepare first" >&2
+                exit 1
+            fi
+            ;;
+        *) echo "Usage: just drupal-load [--prepared]" >&2; exit 2 ;;
+    esac
+    for image in drupal-runtime drupal-devtools; do
+        nix run --no-update-lock-file "path:./build/drupal-source#$image.copyToDockerDaemon"
+    done
 
 # Verify that the Drupal runtime serves a project installed by devtools
 drupal-test:

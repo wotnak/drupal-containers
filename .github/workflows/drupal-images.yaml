@@ -10,7 +10,34 @@ permissions:
   contents: read
 
 jobs:
+  prepare:
+    name: Resolve Drupal build inputs
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v31
+      - uses: extractions/setup-just@v4
+        with:
+          just-version: '1.60.0'
+      - run: just drupal-prepare
+      - name: Save the package source in case main changes between jobs
+        run: |
+          packages=$(nix flake prefetch --json --inputs-from path:./build/drupal-source drupalPackages | jq -er .storePath)
+          nix copy --to "file://$PWD/build/packages" "$packages"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: drupal-inputs
+          path: |
+            build/drupal-source/flake.lock
+            build/packages/
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
   smoke:
+    needs: prepare
     name: Drupal runtime and devtools · ${{ matrix.system }}
     strategy:
       fail-fast: false
@@ -27,13 +54,20 @@ jobs:
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@v31
+      - run: python3 scripts/nix_source.py --standalone
+      - uses: actions/download-artifact@v8
+        with:
+          name: drupal-inputs
+          path: build/
       - uses: nix-community/cache-nix-action@v7
         with:
           gc-max-store-size-linux: '2G'
-          primary-key: nix-${{ matrix.system }}-drupal-${{ hashFiles('flake.nix', 'flake.lock', 'default.nix', 'images/**') }}
+          primary-key: nix-${{ matrix.system }}-drupal-${{ hashFiles('flake.nix', 'build/drupal-source/flake.lock', 'default.nix', 'images/**') }}
           restore-prefixes-first-match: nix-${{ matrix.system }}-drupal-
       - uses: extractions/setup-just@v4
         with:
           just-version: '1.60.0'
-      - run: just drupal-load
+      - name: Restore the prepared package source
+        run: nix copy --all --from "file://$PWD/build/packages"
+      - run: just drupal-load --prepared
       - run: just drupal-test

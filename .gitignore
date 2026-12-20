@@ -1,4 +1,5 @@
 /build/
+/flake.lock
 /.env
 /examples/**/.env
 /examples/prod/backups/

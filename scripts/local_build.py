@@ -104,7 +104,7 @@ class LocalBuild:
         source = self.source()
         for name in selected:
             output = build_config.VARIANTS[name]["output"]
-            self.run(self.nix, *self.flags, "build", "--system", self.system,
+            self.run(self.nix, *self.flags, "build", "--no-update-lock-file", "--system", self.system,
                      source + "#" + output, "--out-link", str(self.root / "build" / output))
 
     def load(self, variant=None, *, variants=None):
@@ -114,7 +114,7 @@ class LocalBuild:
         for name in selected:
             output = build_config.VARIANTS[name]["output"]
             # Use a host-native copier even when the image targets a remote Linux builder.
-            self.run(self.nix, *self.flags, "run", source + "#skopeo-nix2container", "--",
+            self.run(self.nix, *self.flags, "run", "--no-update-lock-file", source + "#skopeo-nix2container", "--",
                      "--insecure-policy", "copy", "nix:" + str(self.root / "build" / output),
                      "docker-daemon:" + self.images[name])
 

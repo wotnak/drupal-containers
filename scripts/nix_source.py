@@ -2,11 +2,9 @@
 """Copy only build sources and generated inputs into an untracked Nix flake."""
 
 import argparse
-import os
 from pathlib import Path
 import shutil
 import stat
-import subprocess
 import sys
 import tempfile
 
@@ -36,24 +34,6 @@ def _copy(source, destination):
         shutil.copystat(source, destination)
     else:
         shutil.copy2(source, destination)
-
-
-def packages_input():
-    """Resolve main once so the same archive survives later branch updates."""
-    local = os.environ.get("DRUPAL_PACKAGES_PATH")
-    if local:
-        return f"path:{Path(local).resolve()}"
-
-    # Nix 2.35 cannot read SHA-256 Git revisions through its GitHub fetcher.
-    repo = "https://github.com/wotnak/drupal-nix-packages"
-    result = subprocess.run(
-        ["git", "ls-remote", "--exit-code", f"{repo}.git", "refs/heads/main"],
-        text=True, stdout=subprocess.PIPE,
-    )
-    if result.returncode or not result.stdout.strip():
-        raise ValueError(f"Could not resolve main in {repo}")
-    revision = result.stdout.split()[0]
-    return f"{repo}/archive/{revision}.tar.gz"
 
 
 def flake_ref(source: Path) -> str:
@@ -89,9 +69,10 @@ def snapshot(root: Path, *, release=True) -> Path:
             _copy(root / name, temporary / name)
         if release and inputs.is_dir():
             _copy(inputs, temporary / ".build-inputs")
-        # A release refreshes its lock without modifying the standalone flake.
-        lock = inputs / "flake.lock"
-        _copy(lock if release and lock.exists() else root / "flake.lock", temporary / "flake.lock")
+            # Fresh builds resolve all inputs. Only reuse a prepared release's lock.
+            lock = inputs / "flake.lock"
+            if lock.exists():
+                _copy(lock, temporary / "flake.lock")
 
         if destination.exists():
             # Reserve an unused sibling name for rollback if publication fails.
@@ -117,12 +98,10 @@ def snapshot(root: Path, *, release=True) -> Path:
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--packages-input", action="store_true", help="Print the local override or current main archive")
-    mode.add_argument("--standalone", action="store_true", help="Exclude generated farmOS release inputs")
+    parser.add_argument("--standalone", action="store_true", help="Exclude generated farmOS release inputs")
     args = parser.parse_args(argv)
     try:
-        print(packages_input() if args.packages_input else flake_ref(snapshot(args.root, release=not args.standalone)))
+        print(flake_ref(snapshot(args.root, release=not args.standalone)))
     except (OSError, ValueError) as error:
         print(f"Could not prepare Nix source: {error}", file=sys.stderr)
         return 1

@@ -1,4 +1,3 @@
-set dotenv-load
 set positional-arguments
 
 default:
@@ -8,11 +7,11 @@ default:
 drupal-prepare:
     scripts/images drupal prepare
 
-# Load the selected Drupal images into Docker [--prepared]
+# Load Drupal images into Docker [--variant NAME] [--prepared]
 drupal-load *args:
     scripts/images drupal load "$@"
 
-# Resolve farmOS release inputs [--configuration FILE]
+# Resolve farmOS release inputs
 prepare-inputs *args:
     scripts/images farmos prepare "$@"
 

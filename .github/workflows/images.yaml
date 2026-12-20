@@ -14,9 +14,6 @@ on:
         type: choice
         options: [all, drupal, farmos]
         default: all
-      environment:
-        description: Optional environment name (leave blank for all matching environments)
-        type: string
       publish:
         description: Publish images from main
         type: boolean
@@ -31,75 +28,22 @@ jobs:
     if: github.event_name == 'pull_request'
     uses: ./.github/workflows/drupal-images.yaml
 
-  discover:
-    name: Discover build environments
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-26.04
-    outputs:
-      drupal: ${{ steps.environments.outputs.drupal }}
-      farmos: ${{ steps.environments.outputs.farmos }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Select environments for each project
-        id: environments
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PROJECT: ${{ inputs.project || 'all' }}
-          SELECTED: ${{ inputs.environment }}
-        run: |
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/environments?per_page=100" > "$RUNNER_TEMP/environments.json"
-          if [[ $PROJECT == all && -n $SELECTED ]]; then
-            case "${SELECTED,,}" in
-              drupal|drupal-*) PROJECT=drupal ;;
-              *) PROJECT=farmos ;;
-            esac
-          fi
-          for project in drupal farmos; do
-            [[ $PROJECT == all || $PROJECT == "$project" ]] || continue
-            if matrix=$(scripts/ci-images discover "$project" < "$RUNNER_TEMP/environments.json"); then
-              echo "$project=$matrix" >> "$GITHUB_OUTPUT"
-            else
-              echo "failed=true" >> "$GITHUB_OUTPUT"
-            fi
-          done
-      - name: Report discovery failures after recording valid matrices
-        if: steps.environments.outputs.failed == 'true'
-        run: exit 1
-
   drupal:
-    name: Drupal · ${{ matrix.environment }}
-    needs: discover
-    if: ${{ !cancelled() && needs.discover.outputs.drupal != '' }}
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.discover.outputs.drupal) }}
+    name: Drupal
+    if: github.event_name != 'pull_request' && inputs.project != 'farmos'
     permissions:
       contents: read
       packages: write
     uses: ./.github/workflows/drupal-images.yaml
-    secrets:
-      REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
-      REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
     with:
-      environment: ${{ matrix.environment }}
       publish: ${{ github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.publish) }}
 
   farmos:
-    name: farmOS · ${{ matrix.environment }}
-    needs: discover
-    if: ${{ !cancelled() && needs.discover.outputs.farmos != '' }}
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.discover.outputs.farmos) }}
+    name: farmOS
+    if: github.event_name != 'pull_request' && inputs.project != 'drupal'
     permissions:
       contents: read
       packages: write
     uses: ./.github/workflows/farmos-images.yaml
-    secrets:
-      REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
-      REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
     with:
-      environment: ${{ matrix.environment }}
       publish: ${{ github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.publish) }}

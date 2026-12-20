@@ -27,8 +27,8 @@ start the server. Configure your database and trusted hosts in Drupal's
 `web/sites/default/settings.php`.
 
 ```sh
-docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/opt/drupal" local/drupal:latest-devtools composer install
-docker run --rm -p 127.0.0.1:8080:8080 -v "$PWD:/opt/drupal" local/drupal:latest-runtime
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/opt/drupal" ghcr.io/wotnak/drupal:latest-devtools composer install
+docker run --rm -p 127.0.0.1:8080:8080 -v "$PWD:/opt/drupal" ghcr.io/wotnak/drupal:latest-runtime
 ```
 
 The runtime expects `web/index.php` and `vendor/autoload.php`. Allow UID 65532
@@ -57,18 +57,19 @@ packages.${system} = (drupalImages.lib.builders system).mkDrupalImages {
 ```
 
 This adds the bundled `drupal` image alongside `drupal-runtime` and
-`drupal-devtools`. Keep credentials and mutable site data out of the source tree.
+`drupal-devtools`. To omit devtools, for example, add
+`variants = [ "production" "runtime" ];` inside `profile`.
+Keep credentials and mutable site data out of the source tree.
 
 ## Run farmOS
 
-The default farmOS repository is `ghcr.io/wotnak/farmos`. With
-`IMAGE_TAG=4`, the three variants use these tags.
+The `ghcr.io/wotnak/farmos` repository provides three variants.
 
 | Tag | Use |
 | --- | --- |
-| `4` | Bundled farmOS application |
-| `4-runtime` | A supplied project mounted at `/opt/farmos` |
-| `4-devtools` | Local development with a locked farmOS project template |
+| `latest` | Bundled farmOS application |
+| `latest-runtime` | A supplied project mounted at `/opt/farmos` |
+| `latest-devtools` | Local development with a locked farmOS project template |
 
 Pin a digest for a fixed deployment.
 
@@ -109,28 +110,18 @@ check.
 
 ## Build images
 
-Run `just` to list recipes. Both projects use the same three settings.
-Export them or copy [.env.example](.env.example) to `.env`. Exported values
-take precedence. Use settings for one project at a time.
+Local builds and GitHub Actions use the same image names and tags from Nix.
+Use a Linux Nix builder and Docker to load images locally. Run `just` to list
+all recipes.
 
-| Variable | Local Drupal default | Local farmOS default |
+| Command | Repository | Tags loaded into Docker |
 | --- | --- | --- |
-| `IMAGE_REPOSITORY` | `local/drupal` | `ghcr.io/wotnak/farmos` |
-| `IMAGE_TAG` | `latest` | Required, for example `4` |
-| `IMAGE_VARIANTS` | `runtime,devtools` | `production,runtime,devtools` |
+| `just drupal-load` | `ghcr.io/wotnak/drupal` | `latest-runtime`, `latest-devtools` |
+| `just load` | `ghcr.io/wotnak/farmos` | `latest`, `latest-runtime`, `latest-devtools` |
 
-`IMAGE_TAG` sets the base container tag. The farmOS Nix package supplies the
-Composer constraint and repositories. Changing the tag leaves those unchanged.
-
-Use a Linux Nix builder and Docker to load the configured farmOS variants.
-
-```sh
-export IMAGE_TAG=4
-just load
-```
-
-Use `just load --variant runtime --prepared` to reuse the generated Composer
-files and Nix lock in `.build-inputs/`.
+Use `--variant` to load a single image. For example,
+`just load --variant runtime --prepared` loads the farmOS runtime using the
+previously generated Composer files and Nix lock in `.build-inputs/`.
 
 ### How package updates work
 
@@ -173,29 +164,10 @@ AMD64 and ARM64 runners.
 | Trigger | Builds | Publishes |
 | --- | --- | --- |
 | Pull request | Drupal runtime and devtools | No |
-| Push to `main` or daily at 06:00 Europe/Warsaw | Drupal and all farmOS environments | Yes |
-| Manual run | Choose either project or both, optionally select one environment | Only when enabled on `main` |
+| Push to `main` or daily at 06:00 Europe/Warsaw | Drupal and farmOS | Yes |
+| Manual run | Choose either project or both | Only when enabled on `main` |
 
-Set the three image variables in GitHub Environments to keep each build
-independent. Names such as `drupal` and `drupal-stable` select Drupal.
-The coordinator uses `drupal` when no Drupal environment exists. All other
-names select farmOS and require `IMAGE_TAG`. Missing farmOS environments
-fail discovery without blocking Drupal. Give each environment a distinct
-repository or tag to avoid overwriting another build.
-
-CI defaults to `ghcr.io/<owner>/drupal` and `ghcr.io/<owner>/farmos`.
-Each group publishes once its AMD64 and ARM64 builds succeed. For a registry
-outside GHCR, set `REGISTRY_USERNAME` and `REGISTRY_PASSWORD` in the relevant
-environment.
-
-### Reusing the build workflow
-
-After checkout, pass the preparation action the project, environment,
-Just recipe and output flake directory. The action bundles `flake.lock`, the
-package source and any application files in `.build-inputs/`.
-
-Call the shared workflow once per image group. Provide a group name, a target
-repository, a JSON map of Nix outputs to tags and the preparation action's
-`artifact` output as `inputs-artifact`. This keeps all variants and architectures
-on the same source, even if `main` changes mid-build. Publishing defaults to
-disabled.
+Each project prepares its inputs once and builds all its variants on both
+architectures. Once both builds succeed, GitHub Actions uses the built-in
+`GITHUB_TOKEN` to publish multi-platform tags to GHCR. No GitHub Environments,
+image variables or registry secrets are required.

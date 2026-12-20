@@ -4,6 +4,15 @@ set -euo pipefail
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 
+# Convert the Nix output-to-reference map into rows for both local and CI builds.
+image_rows() {
+    jq -er '
+        if type == "object" and length > 0 and ([.[]] | unique | length) == length
+        then to_entries[] else error("Expected distinct image references") end |
+        if (.key | test("\\A[A-Za-z0-9_-]+\\z")) and (.value | test("\\Aghcr[.]io/[a-z0-9._/-]+:[A-Za-z0-9_.-]+\\z"))
+        then [.key, .value] | @tsv else error("Invalid image output or reference") end'
+}
+
 copy_source() {
     local path=$1 target=$2 child
     [[ ! -L $path ]] || fail "Unexpected symbolic link: $path"
@@ -75,16 +84,14 @@ resolve_farmos() {
       else .resolved = ($matches[0] | {version, source, dist}) end
     ' "$stage/build.json" > "$stage/resolved.json"
     mv "$stage/resolved.json" "$stage/build.json"
-    if jq -e '.variants | index("production") != null' "$stage/build.json" >/dev/null; then
-        snapshot "$stage" "$source_dir"
-        if fixed_output --no-update-lock-file "$flake#farmos-app"; then
-            hash=$("${nix_cmd[@]}" hash path --type sha256 "$result")
-        fi
-        jq --arg hash "$hash" '.prodHash = $hash' "$stage/build.json" > "$stage/hashed.json"
-        mv "$stage/hashed.json" "$stage/build.json"
-        snapshot "$stage" "$source_dir"
-        fixed_output --no-update-lock-file "$flake#farmos-app" || fail "Application hash changed during preparation"
+    snapshot "$stage" "$source_dir"
+    if fixed_output --no-update-lock-file "$flake#farmos-app"; then
+        hash=$("${nix_cmd[@]}" hash path --type sha256 "$result")
     fi
+    jq --arg hash "$hash" '.prodHash = $hash' "$stage/build.json" > "$stage/hashed.json"
+    mv "$stage/hashed.json" "$stage/build.json"
+    snapshot "$stage" "$source_dir"
+    fixed_output --no-update-lock-file "$flake#farmos-app" || fail "Application hash changed during preparation"
 }
 
 prepare() (
@@ -95,7 +102,9 @@ prepare() (
     trap 'rm -rf .prepare-build.lock' EXIT
     stage=$(mktemp -d .prepare-build.lock/inputs.XXXXXXXXXXXX)
     touch "$stage/.preparing"
-    jq '. + {resolved:{},prodHash:""}' <<< "$profile" > "$stage/build.json"
+    if [[ $project == farmos ]]; then
+        echo '{"resolved":{},"prodHash":""}' > "$stage/build.json"
+    fi
     snapshot "$stage" "$source_dir"
     if [[ -n ${DRUPAL_PACKAGES_PATH:-} ]]; then
         packages=$(cd "$DRUPAL_PACKAGES_PATH" && pwd)

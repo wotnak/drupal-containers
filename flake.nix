@@ -22,8 +22,7 @@
       packagesFor = system: drupalPackages.lib.mkPackages { pkgs = nixpkgs.legacyPackages.${system}; };
       inputsDir = ./. + "/.build-inputs";
       buildFile = inputsDir + "/build.json";
-      profile = if builtins.pathExists buildFile then builtins.fromJSON (builtins.readFile buildFile) else { };
-      isDrupal = (profile.project or null) == "drupal";
+      hasRelease = builtins.pathExists buildFile;
 
       # The OCI Go type used by both nix2container and its Skopeo transport
       # drops Docker's Healthcheck field when reading image configuration.
@@ -57,42 +56,57 @@
       # Never expose a partly prepared release as a usable image.
       release = system:
         let
+          metadata = builtins.fromJSON (builtins.readFile buildFile);
           # The published package API expects an explicit constraint and optional
           # extra repository. Use its Composer template regardless of the image tag.
           template = builtins.fromJSON (builtins.readFile (drupalPackages + "/farmos/composer/project/composer.json"));
           app = (packagesFor system).mkFarmOSApp {
             profile = {
-              inherit (profile) resolved prodHash;
+              inherit (metadata) resolved prodHash;
               "farmos-version" = template.require."farmos/farmos";
               repository = null;
             };
             composerSnapshot = inputsDir + "/composer";
           };
-          images = (builders system).mkFarmOSImages { inherit profile app; };
-        in
-        { farmos-app = app.farmosProduction; }
-        // nixpkgs.lib.mapAttrs (_: image:
-          if builtins.pathExists (inputsDir + "/.preparing") then
-            throw "Build input preparation is still running. Wait for just prepare-inputs to finish."
-          else image
-        ) images;
+          images = (builders system).mkFarmOSImages {
+            inherit app;
+            profile = { inherit (metadata) resolved; };
+          };
+        in {
+          inherit (app) farmosProduction;
+          images = nixpkgs.lib.mapAttrs (_: image:
+            if builtins.pathExists (inputsDir + "/.preparing") then
+              throw "Build input preparation is still running. Wait for just prepare-inputs to finish."
+            else image
+          ) images;
+        };
+
+      imagesFor = system: {
+        drupal = (builders system).mkDrupalImages { };
+        farmos = if hasRelease then (release system).images else (builders system).mkFarmOSImages { };
+      };
     in
     {
-      lib = { inherit builders; };
+      lib = {
+        inherit builders;
+        # Let local builds and CI read the final references directly from nix2container.
+        images = nixpkgs.lib.genAttrs linux (system:
+          nixpkgs.lib.mapAttrs (_: images:
+            nixpkgs.lib.mapAttrs (_: image: image.imageRefUnsafe) (removeAttrs images [ "default" ])
+          ) (imagesFor system)
+        );
+      };
       packages = forAllSystems (system:
         let
-          inherit (builders system) mkDrupalImages mkFarmOSImages;
-          drupal = mkDrupalImages {
-            profile = if isDrupal then profile else { };
-          };
+          inherit (imagesFor system) drupal farmos;
         in
         {
           # The host can copy images built by a remote Linux builder.
           inherit (imageTools system) skopeo-nix2container;
         } // nixpkgs.lib.optionalAttrs (builtins.elem system linux) (
-          if builtins.pathExists buildFile && !isDrupal then
-            removeAttrs drupal [ "default" ] // release system
-          else drupal // mkFarmOSImages { }
+          drupal // farmos // nixpkgs.lib.optionalAttrs hasRelease {
+            farmos-app = (release system).farmosProduction;
+          }
         )
       );
 

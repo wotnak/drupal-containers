@@ -14,7 +14,7 @@ let
   inherit (pkgs) lib;
   applicationRoot = "/opt/${project}";
   prefix = lib.toUpper project;
-  imageName = profile."image-name" or "local/${project}";
+  imageName = profile."image-name" or "ghcr.io/wotnak/${project}";
   baseTag = profile."image-tag" or "latest";
   variants = profile.variants or ([ "runtime" "devtools" ] ++ lib.optional (app != null) "production");
   enabled = variant: builtins.elem variant variants;

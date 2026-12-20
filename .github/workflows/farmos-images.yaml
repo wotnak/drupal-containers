@@ -2,69 +2,40 @@ name: Build and publish farmOS images
 
 on:
   workflow_call:
-    secrets:
-      REGISTRY_USERNAME:
-        required: false
-      REGISTRY_PASSWORD:
-        required: false
     inputs:
-      environment:
-        type: string
-        required: true
       publish:
         type: boolean
         default: false
 
 concurrency:
-  group: farmos-images-${{ inputs.environment }}
+  group: farmos-images-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   prepare:
-    name: 'Prepare: ${{ inputs.environment }}'
-    environment:
-      name: ${{ inputs.environment }}
-      deployment: false
-    runs-on: ubuntu-26.04
-    timeout-minutes: 180
+    name: Resolve farmOS build inputs
     permissions:
       contents: read
+    runs-on: ubuntu-26.04
+    timeout-minutes: 180
     outputs:
       artifact: ${{ steps.inputs.outputs.artifact }}
-      repository: ${{ steps.inputs.outputs.repository }}
-      registry: ${{ steps.inputs.outputs.registry }}
-      matrix: ${{ steps.inputs.outputs.matrix }}
+      images: ${{ steps.inputs.outputs.images }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: ./.github/actions/prepare-inputs
         id: inputs
-        env:
-          IMAGE_REPOSITORY: ${{ vars.IMAGE_REPOSITORY }}
-          IMAGE_TAG: ${{ vars.IMAGE_TAG }}
-          IMAGE_VARIANTS: ${{ vars.IMAGE_VARIANTS }}
         with:
           project: farmos
           recipe: prepare-inputs
           source: build/nix-source
-          environment: ${{ inputs.environment }}
 
   images:
-    name: ${{ matrix.group }}
     needs: prepare
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     uses: ./.github/workflows/build-images.yaml
-    secrets:
-      REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
-      REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
     with:
-      group: ${{ matrix.group }}
-      inputs-artifact: ${{ needs.prepare.outputs.artifact }}
-      images: ${{ toJSON(matrix.images) }}
-      repository: ${{ needs.prepare.outputs.repository }}
-      registry: ${{ needs.prepare.outputs.registry }}
-      environment: ${{ inputs.environment }}
+      artifact: ${{ needs.prepare.outputs.artifact }}
+      images: ${{ needs.prepare.outputs.images }}
       publish: ${{ inputs.publish }}

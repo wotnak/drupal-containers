@@ -4,22 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/prepare-build
 
-case "$1" in
-    discover)
-        jq -L scripts -ce --arg project "$2" --arg selected "${SELECTED:-}" 'include "images"; discover($project; $selected)'
-        exit ;;
-    plan)
-        jq -L scripts -er 'include "images"; profile(.project) | plan |
-          "repository=\(.repository)\nregistry=\(.registry)\nmatrix=\(.matrix | tojson)"' "$2"
-        exit ;;
-esac
-
-repository=$(jq -L scripts -ner 'include "images"; env.IMAGE_REPOSITORY | repository')
-rows=$(jq -L scripts -er 'include "images";
-  if type == "object" and length > 0 and ([.[]] | unique | length) == length
-  then to_entries[] else error("Expected distinct image tags") end |
-  if (.key|test("\\A[A-Za-z0-9_-]+\\z")) then [.key, (.value|tag)] | @tsv
-  else error("Invalid image output") end' <<< "$IMAGE_TAGS")
+rows=$(image_rows <<< "$IMAGES")
 flake="path:$PWD/build/nix-source"
 digests="$RUNNER_TEMP/digests"
 case "$1" in
@@ -32,20 +17,20 @@ case "$1" in
     push)
         [[ $2 == --arch && ( $3 == amd64 || $3 == arm64 ) ]] || fail "Expected --arch amd64 or arm64"
         mkdir -p "$digests"
-        while read -r output _; do
+        while read -r output image; do
             nix run --no-update-lock-file "$flake#$output.copyTo" -- --format oci \
-                --digestfile "$digests/$output-$3.txt" "docker://$repository@@unknown-digest@@"
+                --digestfile "$digests/$output-$3.txt" "docker://${image%:*}@@unknown-digest@@"
         done <<< "$rows"
         ;;
     publish)
         # Validate all architectures for every image before changing any tags.
         manifests=()
-        while read -r output tag; do
-            manifests+=("$repository:$tag")
+        while read -r output image; do
+            manifests+=("$image")
             for arch in amd64 arm64; do
                 digest=$(<"$digests/$output-$arch.txt")
                 [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || fail "Invalid digest for $output/$arch"
-                manifests+=("$repository@$digest")
+                manifests+=("${image%:*}@$digest")
             done
         done <<< "$rows"
         for ((i=0; i<${#manifests[@]}; i+=3)); do

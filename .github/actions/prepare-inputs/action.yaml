@@ -2,7 +2,7 @@ name: Prepare image inputs
 description: Resolve and share a locked Nix flake and its application inputs
 inputs:
   project:
-    description: Default image repository name under the GitHub owner
+    description: Project key in the flake's image map
     required: true
   recipe:
     description: Just recipe that resolves the build inputs
@@ -10,22 +10,13 @@ inputs:
   source:
     description: Directory containing the prepared flake
     required: true
-  environment:
-    description: GitHub Environment name, empty for pull requests
-    default: ''
 outputs:
   artifact:
     description: Prepared inputs for the build workflow
     value: ${{ steps.plan.outputs.artifact }}
-  repository:
-    description: Image repository for the prepared build
-    value: ${{ steps.plan.outputs.repository }}
-  registry:
-    description: Registry for Docker login
-    value: ${{ steps.plan.outputs.registry }}
-  matrix:
-    description: Groups of images to build and publish together
-    value: ${{ steps.plan.outputs.matrix }}
+  images:
+    description: JSON object mapping Nix image outputs to fully qualified image references
+    value: ${{ steps.plan.outputs.images }}
 runs:
   using: composite
   steps:
@@ -34,34 +25,26 @@ runs:
     - name: Resolve fresh build dependencies
       shell: bash
       env:
-        PROJECT: ${{ inputs.project }}
         RECIPE: ${{ inputs.recipe }}
-        GH_TOKEN: ${{ github.token }}
-        NIX_SYSTEM: x86_64-linux
-      run: |
-        export IMAGE_REPOSITORY="${IMAGE_REPOSITORY:-ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$PROJECT}"
-        just "$RECIPE"
-    - name: Select image groups
+      run: just "$RECIPE"
+    - name: Read image references from the prepared flake
       id: plan
       shell: bash
       env:
         SOURCE: ${{ inputs.source }}
         PROJECT: ${{ inputs.project }}
-        BUILD_ENVIRONMENT: ${{ inputs.environment }}
       run: |
-        # Environment names can contain characters that are invalid in artifact names.
-        key=$(printf '%s' "$BUILD_ENVIRONMENT" | sha256sum | cut -c1-16)
-        {
-          echo "artifact=inputs-$PROJECT-$key"
-          scripts/ci-images plan "$SOURCE/.build-inputs/build.json"
-        } >> "$GITHUB_OUTPUT"
-    - name: Save the profile, lock and package source
+        images=$(nix eval --json --no-update-lock-file "path:./$SOURCE#lib.images.x86_64-linux.$PROJECT" |
+          jq -ce 'select(type == "object" and length > 0)')
+        echo "images=$images" >> "$GITHUB_OUTPUT"
+        echo "artifact=inputs-$PROJECT" >> "$GITHUB_OUTPUT"
+    - name: Save the lock and package source
       shell: bash
       env:
         SOURCE: ${{ inputs.source }}
       run: |
         mkdir -p .build-inputs
-        cp "$SOURCE/flake.lock" "$SOURCE/.build-inputs/build.json" .build-inputs/
+        cp "$SOURCE/flake.lock" .build-inputs/
         packages=$(nix flake prefetch --json --inputs-from "path:./$SOURCE" drupalPackages | jq -er .storePath)
         nix copy --to "file://$PWD/.build-inputs/packages" "$packages"
     - uses: actions/upload-artifact@v7

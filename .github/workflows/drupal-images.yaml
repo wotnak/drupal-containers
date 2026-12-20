@@ -2,68 +2,39 @@ name: Build and publish Drupal images
 
 on:
   workflow_call:
-    secrets:
-      REGISTRY_USERNAME:
-        required: false
-      REGISTRY_PASSWORD:
-        required: false
     inputs:
-      environment:
-        type: string
-        default: ''
       publish:
         type: boolean
         default: false
 
 concurrency:
-  group: drupal-images-${{ inputs.environment || github.ref }}
+  group: drupal-images-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   prepare:
     name: Resolve Drupal build inputs
-    environment:
-      name: ${{ github.event_name != 'pull_request' && inputs.environment || '' }}
-      deployment: false
     permissions:
       contents: read
     runs-on: ubuntu-26.04
     outputs:
       artifact: ${{ steps.inputs.outputs.artifact }}
-      repository: ${{ steps.inputs.outputs.repository }}
-      registry: ${{ steps.inputs.outputs.registry }}
-      matrix: ${{ steps.inputs.outputs.matrix }}
+      images: ${{ steps.inputs.outputs.images }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: ./.github/actions/prepare-inputs
         id: inputs
-        env:
-          IMAGE_REPOSITORY: ${{ github.event_name != 'pull_request' && vars.IMAGE_REPOSITORY || '' }}
-          IMAGE_TAG: ${{ github.event_name != 'pull_request' && vars.IMAGE_TAG || '' }}
-          IMAGE_VARIANTS: ${{ github.event_name != 'pull_request' && vars.IMAGE_VARIANTS || '' }}
         with:
           project: drupal
           recipe: drupal-prepare
           source: build/drupal-source
-          environment: ${{ inputs.environment }}
 
   images:
-    name: ${{ matrix.group }}
     needs: prepare
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     uses: ./.github/workflows/build-images.yaml
-    secrets:
-      REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
-      REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
     with:
-      group: ${{ matrix.group }}
-      inputs-artifact: ${{ needs.prepare.outputs.artifact }}
-      images: ${{ toJSON(matrix.images) }}
-      repository: ${{ needs.prepare.outputs.repository }}
-      registry: ${{ needs.prepare.outputs.registry }}
-      environment: ${{ github.event_name != 'pull_request' && inputs.environment || '' }}
-      publish: ${{ inputs.publish && github.event_name != 'pull_request' }}
+      artifact: ${{ needs.prepare.outputs.artifact }}
+      images: ${{ needs.prepare.outputs.images }}
+      publish: ${{ inputs.publish }}

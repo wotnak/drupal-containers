@@ -1,0 +1,39 @@
+name: Check Drupal images
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Drupal runtime and devtools · ${{ matrix.system }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            system: x86_64-linux
+          - runner: ubuntu-24.04-arm
+            system: aarch64-linux
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v31
+      - uses: nix-community/cache-nix-action@v7
+        with:
+          gc-max-store-size-linux: '2G'
+          primary-key: nix-${{ matrix.system }}-drupal-${{ hashFiles('flake.nix', 'flake.lock', 'default.nix', 'images/**') }}
+          restore-prefixes-first-match: nix-${{ matrix.system }}-drupal-
+      - uses: extractions/setup-just@v4
+        with:
+          just-version: '1.60.0'
+      - run: just drupal-load
+      - run: just drupal-test

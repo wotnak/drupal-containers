@@ -1,0 +1,30 @@
+#!/bin/sh
+# Bootstrap a new workspace from the same lock used for the production image.
+set -eu
+cd /opt/farmos
+if [ -n "$(ls -A)" ]; then
+    echo "farmos-dev-init needs an empty /opt/farmos. Use composer install for an existing project." >&2
+    exit 1
+fi
+
+cp /usr/share/farmos/project/composer.json /usr/share/farmos/project/composer.lock .
+chmod u+w composer.json composer.lock
+composer install --no-interaction --no-progress --prefer-dist
+cmp composer.lock /usr/share/farmos/project/composer.lock
+
+sed -e 's|bootstrap="tests/bootstrap.php"|bootstrap="web/core/tests/bootstrap.php"|' \
+    -e 's|value="sites/simpletest/browser_output"|value="web/sites/simpletest/browser_output"|' \
+    web/core/phpunit.xml.dist > phpunit.xml
+grep -q 'bootstrap="web/core/tests/bootstrap.php"' phpunit.xml
+mkdir -p web/sites/simpletest/browser_output web/sites/default/files config/sync
+mkdir -p private_files/files private_files/keys
+chmod 0700 private_files private_files/files private_files/keys
+for config in phpcs.xml phpstan.neon rector.php entity_mapping.neon; do
+    cp "web/profiles/farm/docker/dev/files/$config" .
+done
+
+# Disposable test projects use Drupal's own per-test settings.
+if [ -n "${FARMOS_DB_DRIVER:-}${FARMOS_DB_HOST:-}" ]; then
+    cp /usr/share/farmos/settings.php web/sites/default/settings.php
+    cp web/sites/default/default.services.yml web/sites/default/services.yml
+fi

@@ -1,0 +1,123 @@
+# Shared disposable integration stack. The test runner starts only the services a suite needs.
+x-healthcheck: &healthcheck
+  test: [CMD, /bin/wget, -q, -O, -, 'http://127.0.0.1:8080/healthz']
+  interval: 2s
+  timeout: 5s
+  retries: 30
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: farmos
+      POSTGRES_USER: farm
+      POSTGRES_PASSWORD: disposable-password
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+    volumes: [database:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U farm -d farmos]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  web:
+    pull_policy: never
+    read_only: true
+    cpus: 2
+    mem_limit: 1g
+    pids_limit: 256
+    tmpfs:
+      - /run:rw,noexec,nosuid,nodev,size=16m,mode=1777
+      - /tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777
+    security_opt: ['no-new-privileges:true']
+    cap_drop: [ALL]
+    ports: ['127.0.0.1::8080']
+    healthcheck: *healthcheck
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: '3'}
+    profiles: [http]
+    image: ${IMAGE:-ghcr.io/wotnak/farmos:4}
+    environment:
+      FARMOS_DB_PASS: disposable-password
+      FARMOS_HASH_SALT: ${FARMOS_HASH_SALT:-disposable-test-salt-with-at-least-32-characters}
+      FARMOS_DOMAIN: localhost
+    volumes:
+      - web_files:/opt/farmos/web/sites/default/files
+      - web_private_files:/opt/farmos/private_files
+
+  test-web:
+    profiles: [phpunit, contrib-ci]
+    # Drupal creates private test directories from the CLI and writes to them over HTTP.
+    user: ${TEST_WEB_USER:-65532:65532}
+    image: ${RUNTIME_IMAGE:-ghcr.io/wotnak/farmos:4-runtime}
+    pull_policy: never
+    environment:
+      SIMPLETEST_DB: pgsql://farm:disposable-password@db/farmos
+    volumes:
+      - test_project:/opt/farmos
+      - ../images/devtools/config/dev:/opt/devtools/frankenphp:ro
+    healthcheck: *healthcheck
+
+  phpunit:
+    profiles: [phpunit]
+    image: ${IMAGE:-ghcr.io/wotnak/farmos:4-devtools}
+    pull_policy: never
+    networks: [default, egress]
+    command: [sleep, infinity]
+    depends_on:
+      test-web: {condition: service_healthy}
+      db: {condition: service_healthy}
+      chrome: {condition: service_healthy}
+    environment:
+      XDEBUG_MODE: 'off'
+      SIMPLETEST_BASE_URL: http://test-web:8080
+      SIMPLETEST_DB: pgsql://farm:disposable-password@db/farmos
+      MINK_DRIVER_ARGS_WEBDRIVER: '["chrome", {"goog:chromeOptions": {"w3c": true, "args": ["--headless", "--no-sandbox", "--disable-dev-shm-usage"]}}, "http://chrome:4444/wd/hub"]'
+      BROWSERTEST_OUTPUT_DIRECTORY: /tmp/phpunit/browser-output
+    volumes:
+      - test_project:/opt/farmos
+
+  chrome:
+    profiles: [phpunit]
+    image: ${SELENIUM_IMAGE:-selenium/standalone-chromium:4.35.0-20250828@sha256:f824da40851c285a547cffe88e87ec4b0e7fdc996a25f678bbb03ee76d7a7467}
+    shm_size: 2gb
+    networks: [default, egress]
+    environment: {SE_NODE_MAX_SESSIONS: 1}
+    healthcheck:
+      test: [CMD-SHELL, 'curl --fail --silent http://localhost:4444/status | grep -q ''"ready": true''']
+      interval: 2s
+      timeout: 5s
+      retries: 60
+
+  ci:
+    profiles: [contrib-ci]
+    image: ${IMAGE:-ghcr.io/wotnak/farmos:4-devtools}
+    pull_policy: never
+    user: '0:0'
+    command: [sleep, infinity]
+    depends_on:
+      test-web: {condition: service_healthy}
+      db: {condition: service_healthy}
+    networks: [default, egress]
+    environment:
+      XDEBUG_MODE: 'off'
+      COMPOSER_ALLOW_SUPERUSER: '1'
+      SIMPLETEST_DB: pgsql://farm:disposable-password@db/farmos
+      SIMPLETEST_BASE_URL: http://test-web:8080
+      BROWSERTEST_OUTPUT_DIRECTORY: /artifacts/positive/browser-output
+    volumes:
+      - test_project:/opt/farmos
+      - ./fixtures/contrib-ci/farm_ci_example:/checkout:ro
+      - ${TEST_ARTIFACTS:-../build/tests/current}:/artifacts
+
+volumes:
+  database:
+  web_files:
+  web_private_files:
+  test_project:
+
+networks:
+  default:
+    internal: true
+  egress:

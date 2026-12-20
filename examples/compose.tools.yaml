@@ -1,0 +1,25 @@
+# Optional CLI for the bundled PostgreSQL and SQLite examples.
+services:
+  farmos:
+    image: ${FARMOS_BASE_IMAGE:-ghcr.io/wotnak/farmos:4}
+  cron:
+    image: ${FARMOS_BASE_IMAGE:-ghcr.io/wotnak/farmos:4}
+  devtools:
+    # Inherit the site's database settings, network and writable data volumes.
+    extends:
+      file: compose.yaml
+      service: cron
+    image: ${FARMOS_DEVTOOLS_IMAGE:-ghcr.io/wotnak/farmos:4-devtools}
+    profiles: [tools]
+    restart: "no"
+    entrypoint: []
+    command: [bash]
+    environment:
+      XDEBUG_MODE: "off"
+    volumes:
+      - type: image
+        source: ${FARMOS_BASE_IMAGE:-ghcr.io/wotnak/farmos:4}
+        target: /opt/farmos
+        read_only: true
+        image:
+          subpath: opt/farmos

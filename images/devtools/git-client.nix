@@ -1,16 +1,12 @@
-{ gitMinimal, gettext }:
+{ gitMinimal }:
 
 # Keep Git's commands and HTTP transport. Build without translated messages
 # and let the linker drop unused code from each standalone helper.
-(gitMinimal.override { nlsSupport = false; }).overrideAttrs (old: {
+(gitMinimal.override { withGettext = false; }).overrideAttrs (old: {
   env = old.env // {
     NIX_CFLAGS_COMPILE = "-ffunction-sections -fdata-sections";
     NIX_LDFLAGS = old.env.NIX_LDFLAGS + " --gc-sections";
   };
-  # Nixpkgs hardcodes gettext.sh even in Git's English-only shell helpers.
-  postPatch = old.postPatch + ''
-    substituteInPlace git-sh-i18n.sh --replace-fail '${gettext}/bin' /bin
-  '';
   postInstall = old.postInstall + ''
     # Git installs a second copy of these executables in its helper path.
     for command in git git-shell scalar; do
